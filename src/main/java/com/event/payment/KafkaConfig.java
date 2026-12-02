@@ -38,13 +38,14 @@ public class KafkaConfig {
         return TopicBuilder.name(DLT).partitions(1).replicas(1).build();
     }
 
-     // Poison messages (bad JSON, unknown payment id) are retried 3x, 1s apart, then parked on
-     // payment-events.DLT instead of blocking the partition. Spring Boot picks this bean up
-     // automatically for @KafkaListener containers.
+    // Poison messages (bad JSON, unknown payment id) are retried 3x, 1s apart, then parked on
+    // payment-events.DLT instead of blocking the partition. Spring Boot picks this bean up
+    // automatically for @KafkaListener containers.
 
     @Bean
     CommonErrorHandler kafkaErrorHandler(KafkaTemplate<String, PaymentEvent> eventTemplate,
-                                         @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers) {
+                                         @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers,
+                                         PaymentMetrics metrics) {
         // Deserialization failures arrive as raw bytes, so they need a byte[] template.
         // (Deliberately NOT a @Bean: a second KafkaTemplate bean would disable Boot's auto-configured one.)
         Map<String, Object> props = Map.of(
@@ -58,8 +59,11 @@ public class KafkaConfig {
         templates.put(byte[].class, bytesTemplate);
         templates.put(Object.class, eventTemplate);
 
-        var recoverer = new DeadLetterPublishingRecoverer(templates,
-                (record, ex) -> new TopicPartition(DLT, -1));
+        // The resolver runs once per message that gets parked, so it doubles as the DLT counter.
+        var recoverer = new DeadLetterPublishingRecoverer(templates, (record, ex) -> {
+            metrics.deadLettered();
+            return new TopicPartition(DLT, -1);
+        });
 
         return new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3L));
     }
