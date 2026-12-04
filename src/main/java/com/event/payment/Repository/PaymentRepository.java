@@ -1,5 +1,7 @@
-package com.event.payment;
+package com.event.payment.Repository;
 
+import com.event.payment.Payment;
+import com.event.payment.PaymentStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;

@@ -1,5 +1,6 @@
-package com.event.payment;
+package com.event.payment.Repository;
 
+import com.event.payment.OutboxEvent;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;

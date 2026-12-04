@@ -1,4 +1,6 @@
-package com.event.payment;
+package com.event.payment.Repository;
+
+import com.event.payment.BankResult;
 
 import java.math.BigDecimal;
 
