@@ -1,5 +1,7 @@
 package com.event.payment;
 
+import com.event.payment.Repository.OutboxRepository;
+import com.event.payment.Repository.PaymentRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,8 +25,10 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class PaymentReconcilerTest {
 
-    @Mock PaymentRepository payments;
-    @Mock OutboxRepository outbox;
+    @Mock
+    PaymentRepository payments;
+    @Mock
+    OutboxRepository outbox;
 
     PaymentReconciler reconciler;
 

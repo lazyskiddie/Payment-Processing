@@ -1,5 +1,7 @@
 package com.event.payment;
 
+import com.event.payment.Repository.OutboxRepository;
+import com.event.payment.Repository.PaymentRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -56,8 +58,10 @@ class PaymentFlowIntegrationTest {
     }
 
     @Autowired PaymentService paymentService;
-    @Autowired PaymentRepository paymentRepository;
-    @Autowired OutboxRepository outboxRepository;
+    @Autowired
+    PaymentRepository paymentRepository;
+    @Autowired
+    OutboxRepository outboxRepository;
     @Autowired SimulatedBankClient bank;
     @Autowired KafkaTemplate<String, PaymentEvent> kafkaTemplate;
 
