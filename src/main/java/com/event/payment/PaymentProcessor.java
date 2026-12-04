@@ -1,12 +1,12 @@
 package com.event.payment;
 
+import com.event.payment.Repository.BankClient;
 import com.event.payment.Repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
-import java.math.BigDecimal;
+
 import java.time.LocalDateTime;
 
 @Service
@@ -14,20 +14,17 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class PaymentProcessor {
 
-    private static final BigDecimal DECLINE_ABOVE = new BigDecimal("1000000");
-
     private final PaymentRepository paymentRepository;
-
-    @Value("${payment.bank.latency-ms:50}")
-    private long bankLatencyMs;
+    private final BankClient bankClient;
+    private final PaymentMetrics metrics;
 
     @KafkaListener(topics = PaymentService.TOPIC)
     public void consumePaymentEvent(PaymentEvent event) {
         log.info("Received PaymentEvent for payment {}", event.paymentId());
 
-        // FIX: CLAIM FIRST, call the bank second. The conditional UPDATE returns 1 for exactly one
-        // consumer, so a duplicate event (reconciler republish, redelivery, two consumers) can never
-        // trigger a second bank call.
+        // CLAIM FIRST, call the bank second. The conditional UPDATE returns 1 for exactly one consumer, so a
+        // duplicate event (outbox retry, reconciler re-queue, redelivery, two consumers) can never trigger a
+        // second bank call.
         int claimed = paymentRepository.markProcessing(event.paymentId(), LocalDateTime.now());
         if (claimed == 0) {
             if (!paymentRepository.existsById(event.paymentId())) {
@@ -38,27 +35,26 @@ public class PaymentProcessor {
             return;
         }
 
-        boolean approved;
+        BankResult result;
         try {
-            approved = callBank(event);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            // stays PROCESSING; the reconciler resets it to PENDING after the timeout
-            throw new IllegalStateException("Interrupted while calling bank", e);
+            result = metrics.timeBankCall(() -> bankClient.charge(event.idempotencyKey(), event.amount()));
+        } catch (BankUnavailableException e) {
+            // Nothing was decided. Hand the claim back right away (PROCESSING -> PENDING) so a retry can
+            // take it, instead of leaving it stuck until the reconciler's processing timeout.
+            paymentRepository.releaseClaim(event.paymentId());
+            metrics.claimReleased();
+            log.warn("Bank unavailable for payment {}; claim released", event.paymentId());
+            throw e;   // Kafka error handler: retry a few times, then DLT. The reconciler re-queues after that.
         }
 
-        if (approved) {
+        if (result.approved()) {
             paymentRepository.markCompleted(event.paymentId(), LocalDateTime.now());
+            metrics.completed();
             log.info("Payment {} COMPLETED", event.paymentId());
         } else {
-            paymentRepository.markFailed(event.paymentId(), "Declined: amount exceeds limit", LocalDateTime.now());
-            log.warn("Payment {} declined", event.paymentId());
+            paymentRepository.markFailed(event.paymentId(), result.declineReason(), LocalDateTime.now());
+            metrics.failed();
+            log.warn("Payment {} declined: {}", event.paymentId(), result.declineReason());
         }
-    }
-
-    // Simulated bank. With a real bank, send event.idempotencyKey() downstream so the bank can de-duplicate too.
-    private boolean callBank(PaymentEvent event) throws InterruptedException {
-        Thread.sleep(bankLatencyMs);
-        return event.amount().compareTo(DECLINE_ABOVE) <= 0;
     }
 }
