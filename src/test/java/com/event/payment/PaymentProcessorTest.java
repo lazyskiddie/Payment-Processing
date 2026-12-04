@@ -1,5 +1,7 @@
 package com.event.payment;
 
+import com.event.payment.Repository.BankClient;
+import com.event.payment.Repository.PaymentRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,8 +24,10 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class PaymentProcessorTest {
 
-    @Mock PaymentRepository repository;
-    @Mock BankClient bank;
+    @Mock
+    PaymentRepository repository;
+    @Mock
+    BankClient bank;
     PaymentProcessor processor;
 
     @BeforeEach
@@ -38,7 +42,7 @@ class PaymentProcessorTest {
     @Test
     void claimedAndApprovedPaymentIsCompleted() {
         when(repository.markProcessing(eq(1L), any(LocalDateTime.class))).thenReturn(1);
-        when(bank.charge(eq("key-1"), any(BigDecimal.class))).thenReturn(BankResult.approved());
+        when(bank.charge(eq("key-1"), any(BigDecimal.class))).thenReturn(BankResult.approve());
 
         processor.consumePaymentEvent(event("250.50"));
 
@@ -50,7 +54,7 @@ class PaymentProcessorTest {
     void declinedPaymentIsMarkedFailedWithTheBanksReason() {
         when(repository.markProcessing(eq(1L), any(LocalDateTime.class))).thenReturn(1);
         when(bank.charge(eq("key-1"), any(BigDecimal.class)))
-                .thenReturn(BankResult.declined("Declined: amount exceeds limit"));
+                .thenReturn(BankResult.decline("Declined: amount exceeds limit"));
 
         processor.consumePaymentEvent(event("1000000.01"));
 
