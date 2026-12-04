@@ -4,17 +4,23 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
+
+import java.time.LocalDateTime;
 
 @RestController
-@RequestMapping("api/event/payment")
+@RequestMapping("/api/v1/payments")
 @RequiredArgsConstructor
 public class PaymentController {
 
     private final PaymentService paymentService;
 
-    public record PaymentResponse(Long paymentId, PaymentStatus status, String failureReason) {
+    // Account numbers and amounts are deliberately NOT echoed back: there is no auth yet and ids are sequential.
+    public record PaymentResponse(Long paymentId, PaymentStatus status, String failureReason,
+                                  LocalDateTime createdAt, LocalDateTime processedAt) {
         static PaymentResponse from(Payment p) {
-            return new PaymentResponse(p.getId(), p.getStatus(), p.getFailureReason());
+            return new PaymentResponse(p.getId(), p.getStatus(), p.getFailureReason(),
+                    p.getCreatedAt(), p.getProcessedAt());
         }
     }
 
@@ -23,7 +29,9 @@ public class PaymentController {
                                                          @Valid @RequestBody PaymentRequest request) {
 
         Payment payment = paymentService.processPaymentRequest(idempotencyKey, request);
-        return ResponseEntity.accepted().body(PaymentResponse.from(payment));
+        var location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}").buildAndExpand(payment.getId()).toUri();
+        return ResponseEntity.accepted().location(location).body(PaymentResponse.from(payment));
     }
 
     @GetMapping("/{id}")

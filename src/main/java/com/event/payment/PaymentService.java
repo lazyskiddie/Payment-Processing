@@ -1,22 +1,22 @@
 package com.event.payment;
 
+import com.event.payment.Repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.regex.Pattern;
 
+// Request intake: validation + idempotency. It does NOT talk to Kafka any more. It saves the payment and an
+// outbox row atomically (PaymentWriter); OutboxRelay publishes. Recovery of stuck payments lives in
+// PaymentReconciler.
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -26,10 +26,8 @@ public class PaymentService {
     private static final Pattern KEY_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,64}$");
 
     private final PaymentRepository paymentRepository;
-    private final KafkaTemplate<String, PaymentEvent> kafkaTemplate;
-
-    @Value("${payment.reconcile.stale-after-seconds:60}")
-    private long staleAfterSeconds;
+    private final PaymentWriter paymentWriter;
+    private final PaymentMetrics metrics;
 
     public Payment processPaymentRequest(String idempotencyKey, PaymentRequest request) {
         validate(idempotencyKey, request);
@@ -42,21 +40,15 @@ public class PaymentService {
 
         Payment saved;
         try {
-            saved = paymentRepository.saveAndFlush(Payment.builder()
-                    .idempotencyKey(idempotencyKey)
-                    .requestHash(hash)
-                    .sourceAccount(request.sourceAccount().trim())
-                    .destinationAccount(request.destinationAccount().trim())
-                    .amount(request.amount())
-                    .status(PaymentStatus.PENDING)
-                    .build());
+            saved = paymentWriter.savePendingWithOutbox(idempotencyKey, hash, request);
         } catch (DataIntegrityViolationException race) {
+            // Lost the race against a concurrent request with the same key: return the winner's payment.
             Payment winner = paymentRepository.findByIdempotencyKey(idempotencyKey).orElseThrow(() -> race);
             return replay(winner, hash);
         }
 
-        log.info("Saved PENDING payment id={}", saved.getId());
-        publish(saved);
+        metrics.submitted();
+        log.info("Saved PENDING payment id={} (outbox event queued)", saved.getId());
         return saved;
     }
 
@@ -65,31 +57,12 @@ public class PaymentService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment " + id + " not found"));
     }
 
-    @Scheduled(fixedDelayString = "${payment.reconcile.interval-ms:30000}")
-    public void republishStalePending() {
-        LocalDateTime cutoff = LocalDateTime.now().minusSeconds(staleAfterSeconds);
-        var stale = paymentRepository.findTop100ByStatusAndCreatedAtBeforeOrderByIdAsc(PaymentStatus.PENDING, cutoff);
-        if (!stale.isEmpty()) {
-            log.warn("Re-publishing {} stale PENDING payments", stale.size());
-            stale.forEach(this::publish);
-        }
-    }
-
-    private void publish(Payment p) {
-        PaymentEvent event = new PaymentEvent(p.getId(), p.getIdempotencyKey(),
-                p.getSourceAccount(), p.getDestinationAccount(), p.getAmount());
-        kafkaTemplate.send(TOPIC, p.getIdempotencyKey(), event).whenComplete((result, ex) -> {
-            if (ex != null) {
-                log.error("Kafka publish failed for payment {}; reconciler will retry", p.getId(), ex);
-            }
-        });
-    }
-
     private Payment replay(Payment existing, String hash) {
         if (existing.getRequestHash() != null && !existing.getRequestHash().equals(hash)) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "Idempotency-Key was already used with a different request body");
         }
+        metrics.replayed();
         return existing;
     }
 
