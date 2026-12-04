@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: payment
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # App started with ./mvnw spring-boot:run on your machine
+      - targets: ['host.docker.internal:8080']
+      # App started inside Docker (docker compose --profile app up)
+      - targets: ['app:8080']

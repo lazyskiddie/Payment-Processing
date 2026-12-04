@@ -1,10 +1,13 @@
 package com.event.payment;
 
+import com.event.payment.Repository.BankClient;
+import com.event.payment.Repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
 
 @Service
 @Slf4j
@@ -12,37 +15,46 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentProcessor {
 
     private final PaymentRepository paymentRepository;
+    private final BankClient bankClient;
+    private final PaymentMetrics metrics;
 
-    @Transactional
-    @KafkaListener(topics = "payment-events", groupId = "payment-processing-group")
+    @KafkaListener(topics = PaymentService.TOPIC)
     public void consumePaymentEvent(PaymentEvent event) {
-        log.info("Received PaymentEvent for Idempotency Key: {}", event.idempotencyKey());
+        log.info("Received PaymentEvent for payment {}", event.paymentId());
 
-        // Fetch the database record
-        Payment payment = paymentRepository.findByIdempotencyKey(event.idempotencyKey())
-                .orElseThrow(() -> new IllegalStateException("Payment record not found for key: " + event.idempotencyKey()));
-
-        // Double-check Idempotency (Consumer-side protection)
-        if (payment.getStatus() == PaymentStatus.COMPLETED) {
-            log.warn("Payment {} already processed. Skipping.", event.idempotencyKey());
+        // CLAIM FIRST, call the bank second. The conditional UPDATE returns 1 for exactly one consumer, so a
+        // duplicate event (outbox retry, reconciler re-queue, redelivery, two consumers) can never trigger a
+        // second bank call.
+        int claimed = paymentRepository.markProcessing(event.paymentId(), LocalDateTime.now());
+        if (claimed == 0) {
+            if (!paymentRepository.existsById(event.paymentId())) {
+                // goes to the error handler: retried a few times, then to payment-events.DLT
+                throw new IllegalStateException("Payment not found: " + event.paymentId());
+            }
+            log.info("Payment {} already claimed or finished; skipping", event.paymentId());
             return;
         }
 
+        BankResult result;
         try {
-            // Simulate processing time (e.g., calling external bank APIs, fraud checks)
-            log.info("Processing transaction of ${} from {} to {}...",
-                    event.amount(), event.sourceAccount(), event.destinationAccount());
-            Thread.sleep(2000);
+            result = metrics.timeBankCall(() -> bankClient.charge(event.idempotencyKey(), event.amount()));
+        } catch (BankUnavailableException e) {
+            // Nothing was decided. Hand the claim back right away (PROCESSING -> PENDING) so a retry can
+            // take it, instead of leaving it stuck until the reconciler's processing timeout.
+            paymentRepository.releaseClaim(event.paymentId());
+            metrics.claimReleased();
+            log.warn("Bank unavailable for payment {}; claim released", event.paymentId());
+            throw e;   // Kafka error handler: retry a few times, then DLT. The reconciler re-queues after that.
+        }
 
-            // Mark as completed
-            payment.setStatus(PaymentStatus.COMPLETED);
-            paymentRepository.save(payment);
-            log.info("Successfully processed payment. Status updated to COMPLETED.");
-
-        } catch (Exception e) {
-            log.error("Payment processing failed", e);
-            payment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(payment);
+        if (result.approved()) {
+            paymentRepository.markCompleted(event.paymentId(), LocalDateTime.now());
+            metrics.completed();
+            log.info("Payment {} COMPLETED", event.paymentId());
+        } else {
+            paymentRepository.markFailed(event.paymentId(), result.declineReason(), LocalDateTime.now());
+            metrics.failed();
+            log.warn("Payment {} declined: {}", event.paymentId(), result.declineReason());
         }
     }
 }
