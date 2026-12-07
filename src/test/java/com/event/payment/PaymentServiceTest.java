@@ -1,5 +1,6 @@
 package com.event.payment;
 
+import com.event.payment.Repository.PaymentRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
 
-    @Mock PaymentRepository repository;
+    @Mock
+    PaymentRepository repository;
     @Mock PaymentWriter writer;
 
     PaymentService service;

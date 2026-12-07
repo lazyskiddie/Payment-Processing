@@ -11,16 +11,52 @@ payment can never be lost between the database and Kafka.
 
 ```mermaid
 flowchart LR
-    C([Client]) -- "POST /api/v1/payments<br/>Idempotency-Key" --> API[PaymentController<br/>PaymentService]
-    API -- "ONE transaction:<br/>payment PENDING + outbox row" --> DB[(PostgreSQL)]
-    RELAY[OutboxRelay] -- "poll unpublished rows<br/>FOR UPDATE SKIP LOCKED" --> DB
-    RELAY -- "publish, mark published<br/>after Kafka ack" --> K[[Kafka<br/>payment-events]]
-    K --> PROC[PaymentProcessor]
-    PROC -- "atomic claim, then result" --> DB
-    PROC -- "charge(idempotencyKey)" --> BANK[Bank<br/>simulated]
-    K -. "poison message /<br/>retries exhausted" .-> DLT[[payment-events.DLT]]
-    REC[PaymentReconciler] -- "reset stuck, re-queue stale" --> DB
-    APP[/actuator/prometheus/] --> PROM[Prometheus] --> GRAF[Grafana]
+    subgraph CLT["Client & Load Testing"]
+        K6[k6 Load Test]
+        DBV[DB Verification]
+    end
+
+    subgraph SYS["com.event.payment"]
+        PC[Payment Controller]
+        PS[PaymentService]
+        DB[(DataBase)]
+        EB[OutboxRelay]
+        OR[EventBroker]
+        PP[Payment Processor]
+        BANK[SimulatedBank Client]
+        REC[Payment Reconciler]
+    end
+
+    subgraph OBS["Observability"]
+        PROM[Prometheus]
+        GRAF["Grafana (Dashboard)"]
+    end
+
+    K6 -- "API" --> PC
+    PC --> PS
+    PS -- "Write Tx" --> DB
+    DB -- "Poll Outbox" --> EB
+    EB --> OR
+    OR --> PP
+    PP --> BANK
+    REC -- "Reconciler" --> BANK
+    REC -- "Reconciler" --> DB
+    DBV -.-> DB
+    PP -. "Scrape Metrics" .-> PROM
+
+    classDef svc fill:#1f3d3d,stroke:#4a8f8f,color:#fff
+    classDef test fill:#5a3a10,stroke:#c98a2b,color:#fff
+    classDef queue fill:#6b3a5a,stroke:#b06a95,color:#fff
+    classDef relay fill:#8a5513,stroke:#d9923a,color:#fff
+    classDef db fill:#2f4a7a,stroke:#6b8fcf,color:#fff
+    classDef obs fill:#4a2a26,stroke:#9a5a50,color:#fff
+
+    class PC,PS,PP,BANK svc
+    class K6,DBV test
+    class EB,REC queue
+    class OR relay
+    class DB db
+    class PROM,GRAF obs
 ```
 
 ## Flow
