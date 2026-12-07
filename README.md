@@ -318,7 +318,7 @@ prints, together with your hardware (CPU, RAM) and the date.
 | p95 / p99 accept latency | _fill in_ |
 | Duplicate keys / stuck payments (verify.sql) | _fill in_ |
 
-## Known limitations / next steps
+## Problems Need to Solve
 
 - **No money actually moves.** Accounts are plain strings; there are no balances or double-entry ledger.
 - No authentication, and payment IDs are sequential. Add auth, ownership checks and UUIDs before exposing it.
