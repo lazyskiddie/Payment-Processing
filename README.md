@@ -59,6 +59,121 @@ flowchart LR
     class PROM,GRAF obs
 ```
 
+## Class level Diagram
+
+```mermaid
+classDiagram
+  direction TB
+  class PaymentController {
+    +createPayment(key, request)
+    +getPayment(id)
+  }
+  class PaymentService {
+    +processPaymentRequest(key, request) Payment
+    +findById(id) Payment
+  }
+  class PaymentWriter {
+    +savePendingWithOutbox(key, hash, request) Payment
+  }
+  class OutboxRelay {
+    +relay()
+    +purgePublished()
+  }
+  class PaymentProcessor {
+    +consumePaymentEvent(event)
+  }
+  class PaymentReconciler {
+    +reconcile()
+  }
+  class PaymentMetrics {
+    +submitted()
+    +completed()
+    +timeBankCall(call) T
+  }
+  class BankClient {
+    <<interface>>
+    +charge(key, amount) BankResult
+  }
+  class SimulatedBankClient {
+    +invocationCount(key) int
+  }
+  class BankResult {
+    <<record>>
+    boolean approved
+    String declineReason
+    +approve() BankResult
+    +decline(reason) BankResult
+  }
+  class BankUnavailableException {
+    <<exception>>
+  }
+  class PaymentRepository {
+    <<interface>>
+    +markProcessing(id, now) int
+    +markCompleted(id, now) int
+    +markFailed(id, reason, now) int
+    +releaseClaim(id) int
+    +resetStaleProcessing(cutoff) int
+    +findStalePending(cutoff, page) List
+  }
+  class OutboxRepository {
+    <<interface>>
+    +lockNextBatch(batchSize) List
+    +countUnpublished() long
+    +deletePublishedBefore(cutoff) int
+  }
+  class Payment {
+    <<entity>>
+    Long id
+    String idempotencyKey
+    String requestHash
+    BigDecimal amount
+    PaymentStatus status
+  }
+  class OutboxEvent {
+    <<entity>>
+    Long id
+    Long paymentId
+    LocalDateTime publishedAt
+    int attempts
+    +toEvent() PaymentEvent
+  }
+  class PaymentStatus {
+    <<enumeration>>
+    PENDING
+    PROCESSING
+    COMPLETED
+    FAILED
+  }
+  class PaymentEvent {
+    <<record>>
+    Long paymentId
+    String idempotencyKey
+    BigDecimal amount
+  }
+  PaymentController --> PaymentService
+  PaymentService --> PaymentWriter
+  PaymentService --> PaymentRepository
+  PaymentService --> PaymentMetrics
+  PaymentWriter --> PaymentRepository
+  PaymentWriter --> OutboxRepository
+  OutboxRelay --> OutboxRepository
+  OutboxRelay --> PaymentMetrics
+  OutboxRelay ..> PaymentEvent : publishes
+  PaymentProcessor --> PaymentRepository
+  PaymentProcessor --> BankClient
+  PaymentProcessor --> PaymentMetrics
+  PaymentProcessor ..> PaymentEvent : consumes
+  PaymentReconciler --> PaymentRepository
+  PaymentReconciler --> OutboxRepository
+  BankClient <|.. SimulatedBankClient
+  BankClient ..> BankResult : returns
+  BankClient ..> BankUnavailableException : throws
+  PaymentRepository ..> Payment : manages
+  OutboxRepository ..> OutboxEvent : manages
+  Payment --> PaymentStatus
+  OutboxEvent ..> PaymentEvent : toEvent
+```
 ## Flow
 
 1. `POST /api/v1/payments` validates the request and the `Idempotency-Key` header.
